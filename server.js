@@ -6,7 +6,7 @@ const db = require('./db/client');
 const { ensureSchema } = require('./db/init');
 const { sendTelegramMessage, telegramDeepLink, generateTelegramCode } = require('./lib/telegram');
 const { dailyVerse, cairoDateString } = require('./lib/verses');
-const { pushConfigured, sendPush } = require('./lib/push');
+const { pushConfigured, getPushPublicKey, sendPush } = require('./lib/push');
 
 const app = express();
 app.use(express.json());
@@ -528,9 +528,11 @@ async function notifyUser(userId, { type, title, body, url, dedupeKey }) {
 
 app.get('/api/daily-verse', requireAuth, (req, res) => res.json(dailyVerse()));
 
-app.get('/api/push/public-key', requireAuth, (req, res) => {
-  res.json({ configured: pushConfigured(), publicKey: process.env.VAPID_PUBLIC_KEY || null });
-});
+app.get('/api/push/public-key', requireAuth, ah(async (req, res) => {
+  // المفتاح العام فقط؛ المفتاح الخاص لا يخرج من السيرفر أبدًا
+  const publicKey = await getPushPublicKey();
+  res.json({ configured: !!publicKey, publicKey });
+}));
 
 app.post('/api/push/subscribe', requireAuth, ah(async (req, res) => {
   const sub = req.body && req.body.subscription;
@@ -572,7 +574,7 @@ app.get('/api/cron/daily-verse', ah(async (req, res) => {
     const r = await notifyUser(u.id, { type: 'daily-verse', title, body, url: '/dashboard.html', dedupeKey: 'verse-' + verse.date });
     if (!r.duplicate) sent++;
   }
-  res.json({ ok: true, date: verse.date, sent, pushConfigured: pushConfigured() });
+  res.json({ ok: true, date: verse.date, sent, pushConfigured: await pushConfigured() });
 }));
 
 // ---------- تقرير أسبوعي تلقائي عبر تليجرام (كل جمعة) ----------
