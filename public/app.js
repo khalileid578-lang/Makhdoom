@@ -24,6 +24,8 @@ function toggleTheme() {
 })();
 
 async function api(url, opts = {}) {
+  // طبقة الأوفلاين والمزامنة (pwa.js): كاش للقراءة وقائمة عمليات معلقة للكتابة
+  if (window.MakhdoomOffline) return window.MakhdoomOffline.api(url, opts);
   const r = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
     ...opts
@@ -49,7 +51,10 @@ async function init() {
 }
 
 function logout() {
-  api('/api/logout', { method: 'POST' }).finally(() => location.href = '/index.html');
+  const pending = window.MakhdoomOffline ? window.MakhdoomOffline.pendingCount() : 0;
+  if (pending && !confirm('فيه ' + pending + ' عملية لسه ما اتزامنتش. لو خرجت هتفضل محفوظة على الجهاز وتتزامن لما تدخل تاني والنت يرجع. متأكد إنك عايز تخرج؟')) return;
+  if (window.MakhdoomOffline) window.MakhdoomOffline.clearSessionCache();
+  api('/api/logout', { method: 'POST' }).catch(() => {}).finally(() => location.href = '/index.html');
 }
 
 function downloadBackup() {
@@ -652,4 +657,3 @@ async function showDayDetails(date) {
 
 
 init();
-
