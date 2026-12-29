@@ -40,6 +40,34 @@ async function ensureSchema() {
       FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      endpoint TEXT UNIQUE NOT NULL,
+      subscription_json TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS app_notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      type TEXT,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      url TEXT,
+      dedupe_key TEXT,
+      read_at TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS servant_attendance (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       khadem_id INTEGER NOT NULL,
@@ -80,6 +108,16 @@ async function ensureSchema() {
     try { await client.execute(sql); } catch (e) { /* العمود موجود بالفعل، تجاهل */ }
   }
 
+  // فهارس جداول الإشعارات الجديدة فقط (لا تمس أي جدول أو بيانات موجودة)
+  const indexes = [
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_app_notifications_dedupe ON app_notifications(user_id, dedupe_key)",
+    "CREATE INDEX IF NOT EXISTS idx_app_notifications_user ON app_notifications(user_id, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)"
+  ];
+  for (const sql of indexes) {
+    try { await client.execute(sql); } catch (e) { /* تجاهل */ }
+  }
+
   return count;
 }
 
@@ -101,3 +139,4 @@ if (require.main === module) {
     })
     .catch(err => { console.error('حصل خطأ أثناء الإعداد:', err); process.exit(1); });
 }
+

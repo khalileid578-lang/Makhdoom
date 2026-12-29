@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>تسجيل الدخول - كنيسة العذراء مريم</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#6b2b2b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="اجتماع إعدادي">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
+<link rel="icon" href="/icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -23,6 +31,7 @@
     <div id="err" class="error-msg"></div>
   </div>
 </div>
+<script src="pwa.js"></script>
 <script>
 async function login() {
   const username = document.getElementById('username').value.trim();
@@ -39,10 +48,11 @@ async function login() {
     if (!r.ok) { err.textContent = data.error || 'خطأ في الدخول'; return; }
     location.href = '/dashboard.html';
   } catch (e) {
-    err.textContent = 'تعذر الاتصال بالسيرفر';
+    err.textContent = 'تعذر الاتصال بالسيرفر. لو دخلت قبل كده من الجهاز ده، استخدم زرار الدخول بدون نت.';
   }
 }
 document.getElementById('password').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 </script>
 </body>
 </html>
+

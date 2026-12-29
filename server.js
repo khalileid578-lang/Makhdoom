@@ -5,10 +5,17 @@ const bcrypt = require('bcryptjs');
 const db = require('./db/client');
 const { ensureSchema } = require('./db/init');
 const { sendTelegramMessage, telegramDeepLink, generateTelegramCode } = require('./lib/telegram');
+const { dailyVerse, cairoDateString } = require('./lib/verses');
+const { pushConfigured, getPushPublicKey, sendPush } = require('./lib/push');
 
 const app = express();
 app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('sw.js')) res.setHeader('Cache-Control', 'no-cache');
+    if (filePath.endsWith('.webmanifest')) res.setHeader('Content-Type', 'application/manifest+json');
+  }
+}));
 
 const isProd = process.env.NODE_ENV === 'production';
 app.set('trust proxy', 1);
@@ -16,7 +23,7 @@ app.set('trust proxy', 1);
 app.use(cookieSession({
   name: 'session',
   keys: [process.env.SESSION_SECRET || 'change-this-secret-in-production'],
-  maxAge: 1000 * 60 * 60 * 8,
+  maxAge: 1000 * 60 * 60 * 24 * 30, // 30 يوم عشان التطبيق يفتح أوفلاين بعد أول تسجيل دخول
   sameSite: 'lax',
   secure: isProd,
   httpOnly: true
@@ -494,6 +501,82 @@ app.get('/api/reports/birthdays', requireAuth, requireRole('admin', 'amin_khedma
   res.json(rows);
 }));
 
+
+// ---------- آية اليوم + إشعارات التطبيق (PWA) ----------
+async function notifyUser(userId, { type, title, body, url, dedupeKey }) {
+  // رسالة داخل التطبيق (مرة واحدة بس لكل dedupeKey) + إشعار موبايل لو مشترك
+  let inserted = true;
+  try {
+    await run('INSERT INTO app_notifications (user_id, type, title, body, url, dedupe_key) VALUES (?,?,?,?,?,?)',
+      [userId, type || null, title, body, url || '/dashboard.html', dedupeKey || null]);
+  } catch (e) {
+    if (String(e.message || e).includes('UNIQUE')) inserted = false;
+    else throw e;
+  }
+  if (!inserted) return { ok: true, duplicate: true };
+  const subs = await all('SELECT id, subscription_json FROM push_subscriptions WHERE user_id = ?', [userId]);
+  let pushed = 0;
+  for (const sub of subs) {
+    let parsed;
+    try { parsed = JSON.parse(sub.subscription_json); } catch (e) { continue; }
+    const r = await sendPush(parsed, { title, body, url: url || '/dashboard.html' });
+    if (r.ok) pushed++;
+    if (r.gone) await run('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]);
+  }
+  return { ok: true, pushed };
+}
+
+app.get('/api/daily-verse', requireAuth, (req, res) => res.json(dailyVerse()));
+
+app.get('/api/push/public-key', requireAuth, ah(async (req, res) => {
+  // المفتاح العام فقط؛ المفتاح الخاص لا يخرج من السيرفر أبدًا
+  const publicKey = await getPushPublicKey();
+  res.json({ configured: !!publicKey, publicKey });
+}));
+
+app.post('/api/push/subscribe', requireAuth, ah(async (req, res) => {
+  const sub = req.body && req.body.subscription;
+  if (!sub || !sub.endpoint) return res.status(400).json({ error: 'بيانات اشتراك الإشعارات ناقصة' });
+  await run(`INSERT INTO push_subscriptions (user_id, endpoint, subscription_json) VALUES (?,?,?)
+    ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, subscription_json = excluded.subscription_json`,
+    [req.session.user.id, sub.endpoint, JSON.stringify(sub)]);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/push/subscribe', requireAuth, ah(async (req, res) => {
+  const endpoint = req.body && req.body.endpoint;
+  if (endpoint) await run('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?', [endpoint, req.session.user.id]);
+  res.json({ ok: true });
+}));
+
+app.get('/api/notifications', requireAuth, ah(async (req, res) => {
+  const rows = await all('SELECT id, type, title, body, url, read_at, created_at FROM app_notifications WHERE user_id = ? ORDER BY id DESC LIMIT 50', [req.session.user.id]);
+  const unread = rows.filter(r => !r.read_at).length;
+  res.json({ notifications: rows, unread });
+}));
+
+app.post('/api/notifications/read-all', requireAuth, ah(async (req, res) => {
+  await run("UPDATE app_notifications SET read_at = datetime('now') WHERE user_id = ? AND read_at IS NULL", [req.session.user.id]);
+  res.json({ ok: true });
+}));
+
+// آية يومية لكل المستخدمين النشطين (Cron يومي على Vercel)
+app.get('/api/cron/daily-verse', ah(async (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const validAuth = authHeader === `Bearer ${process.env.CRON_SECRET}` || req.query.secret === process.env.CRON_SECRET;
+  if (process.env.CRON_SECRET && !validAuth) return res.status(401).json({ error: 'غير مصرح' });
+  const verse = dailyVerse();
+  const title = '📖 آية اليوم';
+  const body = `${verse.text}\n(${verse.reference})\n\nمتنساش تفتقد أولادك`;
+  const users = await all('SELECT id, name FROM users WHERE active = 1');
+  let sent = 0;
+  for (const u of users) {
+    const r = await notifyUser(u.id, { type: 'daily-verse', title, body, url: '/dashboard.html', dedupeKey: 'verse-' + verse.date });
+    if (!r.duplicate) sent++;
+  }
+  res.json({ ok: true, date: verse.date, sent, pushConfigured: await pushConfigured() });
+}));
+
 // ---------- تقرير أسبوعي تلقائي عبر تليجرام (كل جمعة) ----------
 function formatMembersReport(groupName, date, rows) {
   const byKhadem = new Map();
@@ -542,10 +625,11 @@ app.get('/api/cron/weekly-report', ah(async (req, res) => {
     const text = formatMembersReport(group, date, await classRows(date, group));
     const khadamInGroup = await all("SELECT id, name, telegram_chat_id FROM users WHERE role='khadem' AND group_name = ? AND active = 1", [group]);
     for (const k of khadamInGroup) {
+      await notifyUser(k.id, { type: 'weekly-report', title: `📋 تقرير فصل ${group} - ${date}`, body: text, url: '/dashboard.html', dedupeKey: `report-${date}-${group}` });
       if (k.telegram_chat_id) {
         await sendTelegramMessage(k.telegram_chat_id, text);
-        results.push({ to: k.name, group, ok: true });
       }
+      results.push({ to: k.name, group, ok: true });
     }
   }
 
@@ -565,13 +649,14 @@ app.get('/api/cron/weekly-report', ah(async (req, res) => {
 
   const aminUsers = await all("SELECT id, name, telegram_chat_id FROM users WHERE role='amin_khedma' AND active = 1");
   for (const a of aminUsers) {
-    if (a.telegram_chat_id) {
-      await sendTelegramMessage(a.telegram_chat_id, servantsText);
-      for (const g of GROUPS) {
-        await sendTelegramMessage(a.telegram_chat_id, formatMembersReport(g, date, await classRows(date, g)));
-      }
-      results.push({ to: a.name, type: 'amin_khedma', ok: true });
+    await notifyUser(a.id, { type: 'weekly-report', title: `👨‍🏫 تقرير حضور الخدام - ${date}`, body: servantsText, url: '/dashboard.html', dedupeKey: `report-${date}-servants` });
+    for (const g of GROUPS) {
+      const groupText = formatMembersReport(g, date, await classRows(date, g));
+      await notifyUser(a.id, { type: 'weekly-report', title: `📋 تقرير فصل ${g} - ${date}`, body: groupText, url: '/dashboard.html', dedupeKey: `report-${date}-${g}` });
+      if (a.telegram_chat_id) await sendTelegramMessage(a.telegram_chat_id, groupText);
     }
+    if (a.telegram_chat_id) await sendTelegramMessage(a.telegram_chat_id, servantsText);
+    results.push({ to: a.name, type: 'amin_khedma', ok: true });
   }
 
   res.json({ ok: true, date, sent: results.length, results });
@@ -661,4 +746,3 @@ if (require.main === module) {
   app.listen(PORT, () => console.log(`السيرفر شغال على المنفذ ${PORT}`));
 }
 module.exports = app;
-
